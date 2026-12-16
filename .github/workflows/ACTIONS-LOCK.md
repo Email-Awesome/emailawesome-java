@@ -27,8 +27,9 @@ Until then every `uses:` is pinned to a full commit SHA with a version comment:
 
 ## Other pins checked by `WorkflowPinsTest`
 
-- The release and publish jobs pin the JDK patch release (`21.0.9+10`), and call `maven-help-plugin` and
-  `maven-dependency-plugin` by fully qualified, versioned coordinates.
+- The release and publish jobs pin the JDK patch release (`21.0.9+10.0.LTS`, the full Temurin name that
+  setup-java matches exactly), and call `maven-help-plugin` and `maven-dependency-plugin` by fully qualified,
+  versioned coordinates.
 - `.mvn/wrapper/maven-wrapper.properties` carries `distributionSha256Sum`; the `wrapper-checksum` job in `ci.yml`
   downloads the distribution and verifies it on every run. (Value checked against a fresh download of
   `apache-maven-3.9.9-bin.zip`.)
