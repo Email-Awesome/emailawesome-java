@@ -4,6 +4,7 @@ All notable changes to this project are documented here. Format: Keep a Changelo
 
 ## [Unreleased]
 
+- Security: Jackson (`jackson-databind`, `jackson-core`) updated from 2.18.4 to 2.18.13, which has no known vulnerabilities in the OSV database; 2.18.4 had 13 in `jackson-databind` and 4 in `jackson-core`.
 - README: examples no longer print email addresses, rejected entries or download links; the callback example handles a final status with no verdict and says `PENDING` is not a verdict; the smoke section notes that a run leaves its synthetic data in the smoke account with no cleanup.
 - Smoke suite: refuses to run without `EMAIL_AWESOME_BASE_URL` and `EMAIL_AWESOME_API_KEY`, with a non-https URL, or against the production host; the base URL is never defaulted; ids must be non-empty and a null balance is allowed.
 - Breaking (before the 0.1.0 release): the public surface is sealed. The module `com.emailawesome.sdk` exports only `com.emailawesome.sdk`, `com.emailawesome.sdk.model` and `com.emailawesome.sdk.errors`; the `internal` package is not API. The public `fromWire` factories on the result models are removed: results come only from client calls and `Callbacks.parse(...)`. The internal model accessor can no longer be registered from outside the SDK.
