@@ -44,7 +44,7 @@
     <junit.version>5.11.4</junit.version>
     <assertj.version>3.27.7</assertj.version>
     <!-- Test-only YAML parser for the workflow pin guard, kept on the same Jackson release as the runtime dependency. -->
-    <jackson.yaml.test.version>2.18.13</jackson.yaml.test.version>
+    <jackson.yaml.test.version>2.23.1</jackson.yaml.test.version>
     <!-- Test-only module wiring: tests are patched into the module and use the JDK stub HTTP server. -->
     <test.module.args>--add-modules jdk.httpserver,java.management --add-reads com.emailawesome.sdk=jdk.httpserver,java.management,com.fasterxml.jackson.dataformat.yaml</test.module.args>
   </properties>
