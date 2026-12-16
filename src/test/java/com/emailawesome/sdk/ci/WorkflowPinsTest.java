@@ -98,7 +98,9 @@ class WorkflowPinsTest {
     int n = 0;
     while (m.find()) {
       n++;
-      assertThat(m.group(1)).matches("\\d+\\.\\d+\\.\\d+\\+\\d+");
+      // setup-java treats a version with build metadata as an exact pin (semver compareBuild), so it must be the full
+      // Temurin release name, e.g. 21.0.9+10.0.LTS; the short 21.0.9+10 matches no release and the job fails.
+      assertThat(m.group(1)).matches("\\d+\\.\\d+\\.\\d+\\+\\d+\\.\\d+\\.LTS");
     }
     assertThat(n).as("setup-java steps in release.yml").isEqualTo(2);
   }
