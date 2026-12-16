@@ -1,0 +1,8 @@
+[
+  {
+    "name": "com.emailawesome.sdk.model.Access",
+    "methods": [
+      { "name": "instance", "parameterTypes": [] }
+    ]
+  }
+]

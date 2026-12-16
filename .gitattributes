@@ -1,0 +1,2 @@
+openapi/** -text
+src/test/resources/contracts/** -text

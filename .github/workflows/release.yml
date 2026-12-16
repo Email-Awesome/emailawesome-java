@@ -1,0 +1,210 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      jar_sha256: ${{ steps.digest.outputs.jar_sha256 }}
+      sources_sha256: ${{ steps.digest.outputs.sources_sha256 }}
+      javadoc_sha256: ${{ steps.digest.outputs.javadoc_sha256 }}
+      pom_sha256: ${{ steps.digest.outputs.pom_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The JDK patch release is pinned so the attested and the published bytes come from the same compiler
+      # (reproducible build); bump it deliberately, together with project.build.outputTimestamp review.
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21.0.9+10'
+      - name: Require tagged commit to be reachable from origin/main
+        run: |
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::Tag commit is not reachable from origin/main; refusing to release"
+            exit 1
+          fi
+      - name: Tag must equal pom.xml version and must not be a SNAPSHOT
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="$(./mvnw -B -q org.apache.maven.plugins:maven-help-plugin:3.5.1:evaluate -Dexpression=project.version -DforceStdout)"
+          case "$TAG$VERSION" in
+            *SNAPSHOT*)
+              echo "::error::Refusing SNAPSHOT release (tag $TAG, pom version $VERSION)"
+              exit 1
+              ;;
+          esac
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::Tag $TAG does not match pom.xml version v$VERSION"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Verify
+        run: ./mvnw -B verify
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Contract tests (Prism)
+        run: ./mvnw -B verify
+        env:
+          PRISM: '1'
+      # Dependency audit at tag time (the PR-only dependency-review does not cover a tag): OSV lookup of the
+      # runtime closure; fails closed on any known vulnerability or lookup failure.
+      - name: Dependency audit (runtime closure, OSV)
+        run: |
+          ./mvnw -B -q org.apache.maven.plugins:maven-dependency-plugin:3.7.0:list -DincludeScope=runtime -DoutputFile="$RUNNER_TEMP/runtime-deps.txt" -DappendOutput=false
+          scripts/audit-dependencies.sh "$RUNNER_TEMP/runtime-deps.txt"
+      - name: Build release artifacts (unsigned)
+        run: ./mvnw -B -Prelease -Dgpg.skip -DskipTests package
+      - name: Release artifacts present (jar, sources, javadoc, pom)
+        run: scripts/check-release-artifacts.sh target emailawesome-java "$VERSION" pom.xml
+      - name: Collect artifacts for attestation
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-artifacts"
+          cp "target/emailawesome-java-$VERSION.jar" "target/emailawesome-java-$VERSION-sources.jar" \
+            "target/emailawesome-java-$VERSION-javadoc.jar" "$RUNNER_TEMP/release-artifacts/"
+          # The pom is attested too: Central serves it next to the jars.
+          cp pom.xml "$RUNNER_TEMP/release-artifacts/emailawesome-java-$VERSION.pom"
+      # The digests leave the job as outputs, so publish can compare against values that do not travel with the files.
+      - name: Record the artifact SHA-256 digests
+        id: digest
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/release-artifacts"
+          jar="$(sha256sum "$dir/emailawesome-java-$VERSION.jar" | cut -d' ' -f1)"
+          sources="$(sha256sum "$dir/emailawesome-java-$VERSION-sources.jar" | cut -d' ' -f1)"
+          javadoc="$(sha256sum "$dir/emailawesome-java-$VERSION-javadoc.jar" | cut -d' ' -f1)"
+          pom="$(sha256sum "$dir/emailawesome-java-$VERSION.pom" | cut -d' ' -f1)"
+          for d in "$jar" "$sources" "$javadoc" "$pom"; do
+            if [ -z "$d" ]; then
+              echo "::error::Empty SHA-256 digest; refusing to record the release digests"
+              exit 1
+            fi
+          done
+          {
+            echo "jar_sha256=$jar"
+            echo "sources_sha256=$sources"
+            echo "javadoc_sha256=$javadoc"
+            echo "pom_sha256=$pom"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Attestation runs no Maven plugin: it only downloads the built jars and attests them. This is the only job
+  # holding id-token / attestations permissions, and it holds no signing or Central secrets.
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+          path: release-artifacts
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-artifacts/*.jar, release-artifacts/*.pom
+
+  # Maven deploy rebuilds, so this job checks out the tagged commit and runs only the pinned wrapper
+  # on its committed pom. It rebuilds the jars first and requires them to be byte-identical to the attested
+  # ones (reproducible build, project.build.outputTimestamp), then signs and publishes.
+  publish:
+    needs: [build, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: maven-central
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The JDK patch release is pinned so the attested and the published bytes come from the same compiler
+      # (reproducible build); bump it deliberately, together with project.build.outputTimestamp review.
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21.0.9+10'
+          server-id: central
+          server-username: CENTRAL_TOKEN_USERNAME
+          server-password: CENTRAL_TOKEN_PASSWORD
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+          path: release-artifacts
+      - name: Rebuild unsigned and compare with attested artifacts
+        run: |
+          VERSION="$(./mvnw -B -q org.apache.maven.plugins:maven-help-plugin:3.5.1:evaluate -Dexpression=project.version -DforceStdout)"
+          case "$VERSION" in
+            *SNAPSHOT*) echo "::error::Refusing SNAPSHOT release $VERSION"; exit 1 ;;
+          esac
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ./mvnw -B -Prelease -Dgpg.skip -DskipTests package
+          scripts/check-release-artifacts.sh target emailawesome-java "$VERSION" pom.xml
+          cp pom.xml "target/emailawesome-java-$VERSION.pom"
+          for suffix in .jar -sources.jar -javadoc.jar .pom; do
+            f="emailawesome-java-$VERSION$suffix"
+            built="$(sha256sum "target/$f" | cut -d' ' -f1)"
+            attested="$(sha256sum "release-artifacts/$f" | cut -d' ' -f1)"
+            if [ "$built" != "$attested" ]; then
+              echo "::error::$f SHA-256 differs from the attested artifact; refusing to publish"
+              exit 1
+            fi
+          done
+      # Last step before the deploy: the downloaded set must be exactly the four artifacts, and both the downloaded
+      # files and the ones now in target/ must match the digests the build job recorded. The deploy step rebuilds
+      # target/ afterwards, so the bytes it uploads are only compared after the deploy, by the last step of this job
+      # (accepted residual risk).
+      - name: Verify artifacts against the build job SHA-256 digests
+        shell: bash
+        env:
+          JAR_SHA256: ${{ needs.build.outputs.jar_sha256 }}
+          SOURCES_SHA256: ${{ needs.build.outputs.sources_sha256 }}
+          JAVADOC_SHA256: ${{ needs.build.outputs.javadoc_sha256 }}
+          POM_SHA256: ${{ needs.build.outputs.pom_sha256 }}
+        run: .github/scripts/verify-release-digests.sh
+      # .mvn/maven.config forces "-s .mvn/settings.xml", so point at the settings file setup-java wrote.
+      # The maven-gpg-plugin reads the key passphrase from MAVEN_GPG_PASSPHRASE.
+      - name: Deploy to Maven Central
+        run: ./mvnw -B -s "$HOME/.m2/settings.xml" -Prelease deploy
+        env:
+          CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      # Deploy rebuilds the jars, so check the bytes it built once more against the attested ones.
+      # A difference fails the job and names the artifact, so it is never silently accepted.
+      - name: Deployed artifacts match the attested SHA-256
+        run: |
+          for suffix in .jar -sources.jar -javadoc.jar .pom; do
+            f="emailawesome-java-$VERSION$suffix"
+            deployed="$(sha256sum "target/$f" | cut -d' ' -f1)"
+            attested="$(sha256sum "release-artifacts/$f" | cut -d' ' -f1)"
+            if [ "$deployed" != "$attested" ]; then
+              echo "::error::Deployed $f (SHA-256 $deployed) differs from the attested $attested"
+              exit 1
+            fi
+          done

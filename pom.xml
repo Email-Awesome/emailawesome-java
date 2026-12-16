@@ -1,0 +1,227 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.emailawesome</groupId>
+  <artifactId>emailawesome-java</artifactId>
+  <version>0.1.0</version>
+  <packaging>jar</packaging>
+
+  <name>Email Awesome Java SDK</name>
+  <description>Official Java client for the Email Awesome email validation API.</description>
+  <url>https://github.com/Email-Awesome/emailawesome-java</url>
+
+  <licenses>
+    <license>
+      <name>MIT License</name>
+      <url>https://opensource.org/license/mit</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+
+  <developers>
+    <developer>
+      <name>Email Awesome</name>
+      <email>support@emailawesome.com</email>
+      <organization>Email Awesome</organization>
+      <organizationUrl>https://emailawesome.com</organizationUrl>
+    </developer>
+  </developers>
+
+  <scm>
+    <connection>scm:git:https://github.com/Email-Awesome/emailawesome-java.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/Email-Awesome/emailawesome-java.git</developerConnection>
+    <url>https://github.com/Email-Awesome/emailawesome-java</url>
+  </scm>
+
+  <properties>
+    <maven.compiler.release>11</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
+    <jackson.version>2.18.4</jackson.version>
+    <junit.version>5.11.4</junit.version>
+    <assertj.version>3.27.7</assertj.version>
+    <!-- Test-only YAML parser for the workflow pin guard. 2.18.4 of this artifact is not cached for the offline build, so
+         it is pinned at 2.18.5; the production dependency stays on ${jackson.version}. -->
+    <jackson.yaml.test.version>2.18.5</jackson.yaml.test.version>
+    <!-- Test-only module wiring: tests are patched into the module and use the JDK stub HTTP server. -->
+    <test.module.args>--add-modules jdk.httpserver,java.management --add-reads com.emailawesome.sdk=jdk.httpserver,java.management,com.fasterxml.jackson.dataformat.yaml</test.module.args>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <version>${jackson.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.dataformat</groupId>
+      <artifactId>jackson-dataformat-yaml</artifactId>
+      <version>${jackson.yaml.test.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>${junit.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <version>${assertj.version}</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+        <filtering>true</filtering>
+      </resource>
+    </resources>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+        <configuration>
+          <release>${maven.compiler.release}</release>
+        </configuration>
+        <executions>
+          <!-- Tests are patched into the module (module-info.java exists); the stub HTTP server they use
+               lives in jdk.httpserver, and ListsMemoryTest reads the JVM flags via java.management; the production
+               descriptor must require neither. -->
+          <execution>
+            <id>default-testCompile</id>
+            <configuration>
+              <compilerArgs>
+                <arg>--add-modules=jdk.httpserver,java.management</arg>
+                <arg>--add-reads=com.emailawesome.sdk=jdk.httpserver,java.management</arg>
+              </compilerArgs>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.2</version>
+        <configuration>
+          <!-- The JDK HttpClient silently re-sends an idempotent GET once when the connection drops with no
+               response. Tests count requests exactly, so the SDK's own retry policy must be the only retry. -->
+          <argLine>${test.module.args} -Djdk.httpclient.redirects.retrylimit=1</argLine>
+          <excludedGroups>memory,smoke</excludedGroups>
+        </configuration>
+        <executions>
+          <!-- Memory bound: 100 MB upload/download in a forked JVM with a 64 MB heap. 64 MB is above the 50 MB bound
+               but below the 100 MB payload, so whole-file buffering throws OutOfMemoryError; the retained-heap
+               delta check in ListsMemoryTest is what speaks to the 50 MB bound. Runs in the default test phase. -->
+          <execution>
+            <id>memory-tests</id>
+            <phase>test</phase>
+            <goals><goal>test</goal></goals>
+            <configuration>
+              <groups>memory</groups>
+              <excludedGroups>none-excluded</excludedGroups>
+              <argLine>${test.module.args} -Xmx64m -Djdk.httpclient.redirects.retrylimit=1</argLine>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <profile>
+      <id>smoke</id>
+      <!-- mvn -Psmoke verify: runs only the live smoke suite (needs EMAIL_AWESOME_API_KEY and
+           EMAIL_AWESOME_BASE_URL). Not part of the default build. -->
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <configuration>
+              <groups>smoke</groups>
+              <excludedGroups>none-excluded</excludedGroups>
+            </configuration>
+            <executions>
+              <execution>
+                <id>memory-tests</id>
+                <configuration>
+                  <skip>true</skip>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-source-plugin</artifactId>
+            <version>3.3.1</version>
+            <executions>
+              <execution>
+                <id>attach-sources</id>
+                <goals><goal>jar-no-fork</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <version>3.11.2</version>
+            <configuration>
+              <release>11</release>
+            </configuration>
+            <executions>
+              <execution>
+                <id>attach-javadocs</id>
+                <goals><goal>jar</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <version>3.2.7</version>
+            <configuration>
+              <!-- Primary key only (subkeys fail Central verification); key and passphrase come from CI secrets. -->
+              <gpgArguments>
+                <arg>--pinentry-mode</arg>
+                <arg>loopback</arg>
+              </gpgArguments>
+            </configuration>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals><goal>sign</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+</project>

@@ -1,0 +1,33 @@
+name: Live smoke
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Smoke
+        run: ./mvnw -B -Psmoke verify
+        env:
+          EMAIL_AWESOME_API_KEY: ${{ secrets.EMAIL_AWESOME_API_KEY }}
+          EMAIL_AWESOME_BASE_URL: ${{ secrets.EMAIL_AWESOME_BASE_URL }}
